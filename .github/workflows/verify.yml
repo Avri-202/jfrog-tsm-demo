@@ -1,0 +1,20 @@
+name: Verify JFrog Artifactory Access
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run access and isolation checks
+        env:
+          JFROG_URL: ${{ secrets.JFROG_URL }}
+          DEV_A1_PASS: ${{ secrets.DEV_A1_PASS }}
+          DEV_B1_PASS: ${{ secrets.DEV_B1_PASS }}
+        run: |
+          chmod +x verify_access.sh
+          ./verify_access.sh
