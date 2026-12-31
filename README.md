@@ -1,41 +1,121 @@
-# JFrog Artifactory Multi-Team RBAC & Maven Proxy Demo
+# Artifactory two-team setup
 
-This repository contains automated verification checks for a multi-team JFrog Artifactory setup featuring **single-URL virtual repositories**, **strict team isolation**, **shared artifact access**, and **delegated team management**.
+A single script that builds a small, realistic JFrog Artifactory setup for two teams sharing one repository, then proves it works with ten checks. It uses only `bash`, `curl` and the Artifactory REST API.
 
-## Architecture Overview
+## The scenario
 
-- **Repositories**
-  - `maven-remote` → proxies Maven Central (`https://repo1.maven.org/maven2`)
-  - `maven-virtual` → single URL for Maven resolution (includes `maven-remote`)
-  - `generic-local` → stores team and shared generic artifacts
-  - `generic-virtual` → single URL for generic upload/download (Default Deployment Repository: `generic-local`)
-- **Groups & Users**
-  - Team A: `team-a-devs` (`dev-a1`, `dev-a2`), `team-a-managers` (`manager-a`)
-  - Team B: `team-b-devs` (`dev-b1`, `dev-b2`), `team-b-managers` (`manager-b`)
-- **Global Security**
-  - `Hide Existence of Unauthorized Resources` enabled so unauthorized reads return `404 Not Found` instead of `403 Forbidden`.
+- One Maven remote repository (a proxy of Maven Central) and one Generic repository, shared by two teams.
+- Each team has a manager, who can add and remove users on their team, and two developers.
+- Developers download Maven artifacts through the remote, upload to the Generic repository, and fetch them back, all through a single URL.
+- Each team can only see its own folder (`team-a/`, `team-b/`).
+- A shared folder (`shared/`) is open to both teams.
 
-## Key Design Decisions
+## What the script creates
 
-1. **Permissions on Virtual Repositories:** Artifactory does not allow assigning permissions directly to virtual repositories. Permissions are applied to the underlying local and remote repositories (`generic-local`, `maven-remote`), and the virtual repositories enforce them automatically.
-2. **Managers vs. Devs Split:**
-   - `perm-maven-access` (`maven-remote`): Both devs and managers share read/cache permissions (`Read`, `Annotate`, `Deploy/Cache`) because Maven acts as a shared proxy.
-   - `perm-generic-team-a` / `perm-generic-team-b` (`generic-local`): Devs receive `Read`, `Annotate`, `Deploy/Cache`, and `Delete/Overwrite` on their team path (`team-a/**` or `team-b/**`) plus `shared/**`. Managers receive those same four permissions **plus `Manage`**, allowing them to add or remove users/groups inside their team's Permission Target without global Platform Admin access.
+Names follow JFrog's `<team>-<tech>-<maturity>-<locator>` convention, with `acme` as a placeholder customer (change it with `ORG=`).
 
-## Verification Matrix
+| Object | Name | Purpose |
+| --- | --- | --- |
+| Maven remote | `acme-maven-central-remote` | Proxy and cache of Maven Central |
+| Generic local | `acme-generic-dev-local` | The one shared storage |
+| Generic remote | `acme-generic-central-remote` | Generic proxy of the same URL |
+| Generic virtual | `acme-generic-virtual` | The single URL for resolving and deploying |
+| Groups | `acme-team-a-devs`, `acme-team-a-managers`, and the same for team b | Team membership |
+| Users | `acme-team-a-manager`, `-dev1`, `-dev2`, and the same for team b | One manager and two developers per team |
+| Permission targets | `acme-generic-team-a-perm`, `acme-generic-team-b-perm` | Each limited to its own `team-x/**` path |
+| Permission target | `acme-generic-shared-perm` | `shared/**` for both teams, with no delete |
+| Permission target | `acme-remotes-perm` | Read and write on the remotes |
 
-| # | Test | User | Endpoint | Expected | Result |
-|---|---|---|---|---|---|
-| 1 | Team A + Shared upload | `dev-a1` | `generic-virtual/team-a/` & `shared/` | `201` | Pass |
-| 2 | Team B reads Team A | `dev-b1` | `generic-virtual/team-a/a-file.txt` | `404` | Pass |
-| 3 | Team B reads Shared | `dev-b1` | `generic-virtual/shared/shared-file.txt` | `200` | Pass |
-| 4 | Reverse isolation | `dev-b1` / `dev-a1` | `generic-virtual/team-b/b-file.txt` | `201` / `404` | Pass |
-| 5 | Maven proxy & cache | `dev-a1` | `maven-virtual/.../commons-lang3-3.14.0.pom` | `200` | Pass |
+## How isolation works
 
-## Running via GitHub Actions
+Isolation is path based. Both teams use the same repository, and a permission target gives each team's group rights on its own path only. Users get access through groups. Managers get the `manage` right on their team's permission target, so they can add and remove users without being platform admins.
 
-1. Add the following repository secrets under **Settings → Secrets and variables → Actions**:
-   - `JFROG_URL` (`https://<your-instance>.jfrog.io/artifactory`)
-   - `DEV_A1_PASS`
-   - `DEV_B1_PASS`
-2. Go to the **Actions** tab → **Verify JFrog Artifactory Access** → **Run workflow**.
+Three details are worth knowing:
+
+- **Permission targets cannot contain virtual repositories.** They are set on the local repository and still apply to reads and deployments made through the virtual URL.
+- **Remote repositories need `write` on their cache.** The first download is stored in the cache as a deployment, so developers need read and write there.
+- **The built-in `readers` group is a trap.** It is auto-joined by every new user, and the built-in `Anything` permission gives it read on every repository, which silently breaks isolation. The script turns auto-join off.
+
+## Requirements
+
+- `bash` and `curl`.
+- An Artifactory instance and an admin access token.
+
+## Run it locally
+
+```bash
+export BASE_URL="https://<instance>.jfrog.io"   # bare host, no trailing slash
+export ADMIN_TOKEN="<admin access token>"
+export USER_PASSWORD="<a strong password for the demo users>"
+
+./setup-artifactory.sh            # create everything, then verify
+./setup-artifactory.sh cleanup    # delete only the objects this script created
+```
+
+Optional settings:
+
+```bash
+ORG=skyline ./setup-artifactory.sh              # use another customer name
+KEEP_TEST_FILES=1 ./setup-artifactory.sh        # keep the uploaded test files
+```
+
+The script is safe to run again: existing objects are updated, and the test files get a unique name on each run. It exits with a non-zero code if any check fails.
+
+## Run it with GitHub Actions
+
+1. In the repository, go to Settings → Secrets and variables → Actions, and add three secrets: `JFROG_BASE_URL`, `JFROG_ADMIN_TOKEN` and `DEMO_USER_PASSWORD`.
+2. Add the workflow below as `.github/workflows/artifactory.yml`.
+3. Open the Actions tab, choose the workflow, and click Run workflow. Pick `run` to create and verify, or `cleanup` to delete.
+
+```yaml
+name: Artifactory setup and verify
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "run = create + verify, cleanup = delete"
+        type: choice
+        options: [run, cleanup]
+        default: run
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run
+        run: |
+          chmod +x setup-artifactory.sh
+          if [ "${{ inputs.action }}" = "cleanup" ]; then ./setup-artifactory.sh cleanup; else ./setup-artifactory.sh; fi
+        env:
+          BASE_URL: ${{ secrets.JFROG_BASE_URL }}
+          ADMIN_TOKEN: ${{ secrets.JFROG_ADMIN_TOKEN }}
+          USER_PASSWORD: ${{ secrets.DEMO_USER_PASSWORD }}
+```
+
+## The ten checks
+
+| # | Who | Action | Expected |
+| --- | --- | --- | --- |
+| 1 | team A dev 1 | Download a JAR from the Maven remote | 200 |
+| 2 | team A dev 1 | Upload to `team-a/` through the single URL | 201 |
+| 3 | team A dev 2 | Fetch the uploaded file | 200 |
+| 4 | team B dev 1 | Read `team-a/` | refused |
+| 5 | team B dev 1 | Deploy to `team-a/` | refused |
+| 6 | anonymous | Read `team-a/` | refused |
+| 7 | team A dev 1 | Upload to `shared/` | 201 |
+| 8 | team B dev 1 | Read `shared/` | 200 |
+| 9 | team B dev 1 | Upload to `team-b/` | 201 |
+| 10 | team A dev 1 | Read `team-b/` | refused |
+
+"Refused" accepts 401, 403 or 404. In practice, reading another team's file returns 404, because the platform hides what a user may not see, and deploying returns 403.
+
+## What the script does not test
+
+The managers are created with the `manage` right, but no check exercises it. Adding and removing a user as a manager was verified by hand, and it only takes effect after clicking Save in the UI.
+
+## Security notes
+
+- Nothing is hard-coded. The token and the password come from environment variables, or from GitHub secrets.
+- Use a strong password for the demo users, and revoke the admin token when you are done.
+- The demo users use `example.com` addresses.
+- Run `cleanup` when you no longer need the objects.
