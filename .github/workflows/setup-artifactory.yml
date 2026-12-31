@@ -1,0 +1,38 @@
+name: Artifactory Setup & Verify (v3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode"
+        required: true
+        default: "setup"
+        type: choice
+        options:
+          - setup
+          - cleanup
+      keep_test_files:
+        description: "Keep uploaded test files after verification (setup mode only)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  run-artifactory-script:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run setup-artifactory-v3.sh
+        env:
+          BASE_URL: ${{ secrets.BASE_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          USER_PASSWORD: ${{ secrets.USER_PASSWORD }}
+          KEEP_TEST_FILES: ${{ inputs.keep_test_files && '1' || '0' }}
+        run: |
+          if [ "${{ inputs.mode }}" = "cleanup" ]; then
+            bash ./setup-artifactory-v3.sh cleanup
+          else
+            bash ./setup-artifactory-v3.sh
+          fi
