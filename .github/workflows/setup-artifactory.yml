@@ -1,4 +1,4 @@
-name: Artifactory Setup & Verify (v3)
+name: Artifactory Setup & Verify
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run setup-artifactory-v3.sh
+      - name: Run setup-artifactory.sh
         env:
           BASE_URL: ${{ secrets.BASE_URL }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
@@ -32,7 +32,7 @@ jobs:
           KEEP_TEST_FILES: ${{ inputs.keep_test_files && '1' || '0' }}
         run: |
           if [ "${{ inputs.mode }}" = "cleanup" ]; then
-            bash ./setup-artifactory-v3.sh cleanup
+            bash ./setup-artifactory.sh cleanup
           else
-            bash ./setup-artifactory-v3.sh
+            bash ./setup-artifactory.sh
           fi
