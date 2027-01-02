@@ -1,6 +1,6 @@
 # Artifactory two-team setup
 
-A single script that builds a small, realistic JFrog Artifactory setup for two teams sharing one repository, then proves it works with ten checks. It uses only `bash`, `curl` and the Artifactory REST API.
+A single script that builds a small, realistic JFrog Artifactory setup for two teams sharing one repository, then proves it works with sixteen checks. It uses only `bash`, `curl` and the Artifactory REST API.
 
 ## The scenario
 
@@ -92,7 +92,7 @@ jobs:
           USER_PASSWORD: ${{ secrets.DEMO_USER_PASSWORD }}
 ```
 
-## The ten checks
+## The sixteen checks
 
 | # | Who | Action | Expected |
 | --- | --- | --- | --- |
@@ -106,12 +106,20 @@ jobs:
 | 8 | team B dev 1 | Read `shared/` | 200 |
 | 9 | team B dev 1 | Upload to `team-b/` | 201 |
 | 10 | team A dev 1 | Read `team-b/` | refused |
+| 11 | throwaway user (no groups) | Read `team-a/` | refused |
+| 12 | team A manager | Add that user to team A's permission (API) | 200 |
+| 13 | the added user | Read `team-a/` | 200 |
+| 14 | team A manager | Remove that user again | 200 |
+| 15 | the removed user | Read `team-a/` | refused |
+| 16 | team A manager | Change team B's permission | refused |
 
 "Refused" accepts 401, 403 or 404. In practice, reading another team's file returns 404, because the platform hides what a user may not see, and deploying returns 403.
 
 ## What the script does not test
 
-The managers are created with the `manage` right, but no check exercises it. Adding and removing a user as a manager was verified by hand, and it only takes effect after clicking Save in the UI.
+- The manager flow runs through the REST API. The same flow in the UI was checked by hand, and it only takes effect after clicking Save.
+- Whether a manager could widen their own team's path pattern through the API is not tested. In the UI the repositories and patterns are read-only for a manager.
+- A manager can add any platform user to their own team, because the user picker lists everyone. Sync groups from your identity provider if you need tighter control.
 
 ## Security notes
 
