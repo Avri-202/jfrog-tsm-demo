@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# setup-artifactory-v4.sh
+# setup-artifactory-v5.sh
 # Builds the customer scenario on JFrog Artifactory with curl + REST API, then
 # verifies it (positive + negative tests).
 #
@@ -14,10 +14,10 @@
 #   export BASE_URL="https://<instance>.jfrog.io"     # bare host, no trailing slash
 #   export ADMIN_TOKEN="<admin access token>"
 #   export USER_PASSWORD="<strong password for demo users>"
-#   ./setup-artifactory-v4.sh            # create + verify
-#   ./setup-artifactory-v4.sh cleanup    # delete only the objects created here
-#   ORG=skyline ./setup-artifactory-v4.sh   # use another customer name
-#   KEEP_TEST_FILES=1 ./setup-artifactory-v4.sh   # keep the uploaded test files
+#   ./setup-artifactory.sh            # create + verify
+#   ./setup-artifactory.sh cleanup    # delete only the objects created here
+#   ORG=skyline ./setup-artifactory.sh   # use another customer name
+#   KEEP_TEST_FILES=1 ./setup-artifactory.sh   # keep the uploaded test files
 #
 # Re-runnable: existing objects are updated; test files get a unique name per run.
 # ---------------------------------------------------------------------------
@@ -66,6 +66,18 @@ check() { # description expected_regex actual
   else echo "FAIL    $1 (got $3, expected $2)"; FAIL=$((FAIL+1)); fi
 }
 
+# Permission-target body for a team path. $2 (optional) = extra user entries,
+# e.g. "\"some-user\":[\"read\"]", used to test the manager flow.
+team_perm() {
+  local t="$1" extra="" 
+  [[ -n "${2:-}" ]] && extra="\"users\":{$2},"
+  printf '%s' "{\"name\":\"$ORG-generic-$t-perm\",\"repo\":{\"include-patterns\":[\"$t/**\"],\"exclude-patterns\":[],
+    \"repositories\":[\"$GENERIC_LOCAL\"],
+    \"actions\":{${extra}\"groups\":{\"$ORG-$t-devs\":[\"read\",\"write\",\"annotate\",\"delete\"],
+                             \"$ORG-$t-managers\":[\"read\",\"write\",\"annotate\",\"delete\",\"manage\"]}}}}"
+}
+TMPU="$ORG-tmp-user"           # throwaway user for the manager test
+
 # ---------- cleanup mode ----------------------------------------------------
 if [[ "${1:-}" == "cleanup" ]]; then
   for t in "${TEAMS[@]}"; do
@@ -78,6 +90,7 @@ if [[ "${1:-}" == "cleanup" ]]; then
   for r in "$GENERIC_VIRTUAL" "$GENERIC_LOCAL" "$GENERIC_REMOTE" "$MAVEN_REMOTE"; do
     call DELETE "/artifactory/api/repositories/$r" >/dev/null || true
   done
+  call DELETE "/artifactory/api/security/users/$TMPU" >/dev/null || true
   echo "Cleanup done ($ORG- objects only)."; exit 0
 fi
 
@@ -116,16 +129,16 @@ for t in "${TEAMS[@]}"; do
   done
 done
 
+# A throwaway user with no groups, used only to test what a manager can do.
+upsert "/artifactory/api/security/users/$TMPU" \
+  "{\"email\":\"$TMPU@example.com\",\"password\":\"$USER_PASSWORD\",\"admin\":false,\"groups\":[]}"
+
 # ---------- 3-6. Permission targets (path based isolation + shared folder) ---
 # Permission targets cannot contain virtual repos; they are set on the local
 # repo and apply to deployments made through the virtual repo as well.
 echo "== Permissions =="
 for t in "${TEAMS[@]}"; do
-  perm "$ORG-generic-$t-perm" \
-    "{\"name\":\"$ORG-generic-$t-perm\",\"repo\":{\"include-patterns\":[\"$t/**\"],\"exclude-patterns\":[],
-      \"repositories\":[\"$GENERIC_LOCAL\"],
-      \"actions\":{\"groups\":{\"$ORG-$t-devs\":[\"read\",\"write\",\"annotate\",\"delete\"],
-                               \"$ORG-$t-managers\":[\"read\",\"write\",\"annotate\",\"delete\",\"manage\"]}}}}"
+  perm "$ORG-generic-$t-perm" "$(team_perm "$t")"
 done
 # Shared folder: both teams read + deploy (no delete: nobody can overwrite or
 # remove the other team's shared artifacts).
@@ -173,6 +186,29 @@ check "team-b dev1 uploads to team-b/" "201" \
   "$(http -u "$B1:$PW" -T "$TMP/junit.jar" "$ART/$GENERIC_VIRTUAL/$FILE_B")"
 check "team-a dev1 cannot read team-b/" "401|403|404" \
   "$(http -L -u "$A1:$PW" "$ART/$GENERIC_VIRTUAL/$FILE_B")"
+
+# ---- Manager flow (requirement 2): a team manager, not an admin, changes who has access
+MGR_A="$ORG-team-a-manager"; T="$TMPU"
+mput() { # user permission-name json -> HTTP code
+  curl -s -o "$TMP/resp" -w '%{http_code}' -u "$1:$PW" -X PUT \
+    "$BASE_URL/artifactory/api/v2/security/permissions/$2" -H 'Content-Type: application/json' -d "$3"
+}
+check "new user cannot read team-a/ yet" "401|403|404" \
+  "$(http -L -u "$T:$PW" "$ART/$GENERIC_VIRTUAL/$FILE_A")"
+check "team-a manager adds that user to team-a's permission" "200|201|204" \
+  "$(mput "$MGR_A" "$ORG-generic-team-a-perm" "$(team_perm team-a "\"$T\":[\"read\"]")")"
+sleep 2
+check "the added user can now read team-a/" "200" \
+  "$(http -L -u "$T:$PW" "$ART/$GENERIC_VIRTUAL/$FILE_A")"
+check "team-a manager removes that user again" "200|201|204" \
+  "$(mput "$MGR_A" "$ORG-generic-team-a-perm" "$(team_perm team-a)")"
+sleep 2
+check "the removed user is refused again" "401|403|404" \
+  "$(http -L -u "$T:$PW" "$ART/$GENERIC_VIRTUAL/$FILE_A")"
+check "team-a manager cannot change team-b's permission" "401|403|404" \
+  "$(mput "$MGR_A" "$ORG-generic-team-b-perm" "$(team_perm team-b "\"$T\":[\"read\"]")")"
+# Safety net: restore both team permissions exactly as designed
+for t in "${TEAMS[@]}"; do perm "$ORG-generic-$t-perm" "$(team_perm "$t")" >/dev/null; done
 
 # Remove this run's test files (admin), unless KEEP_TEST_FILES=1
 if [[ "${KEEP_TEST_FILES:-0}" != "1" ]]; then
